@@ -250,7 +250,11 @@ def generate() -> str:
             for arg, default in zip(
                 args[len(args) - len(node.args.defaults) :], node.args.defaults, strict=True
             ):
-                if isinstance(default, ast.Constant) and default.value is None:
+                if (
+                    isinstance(default, ast.Constant)
+                    and default.value is None
+                    and "None" not in ast.unparse(arg.annotation).split(" | ")
+                ):
                     arg.annotation = ast.BinOp(left=arg.annotation, op=ast.BitOr(), right=default)
     ast.fix_missing_locations(tree)
     text = ast.unparse(tree) + "\n"

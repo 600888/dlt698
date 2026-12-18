@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <dlt698/common/md5.hpp>
 #include <dlt698/service/advanced.hpp>
+#include <dlt698/service/device.hpp>
 #include <map>
 #include <mutex>
 
@@ -150,6 +151,9 @@ struct Job : std::enable_shared_from_this<Job> {
     std::shared_ptr<ObjectRegistry> objects;
     std::shared_ptr<IExecutor> executor;
     AdvancedServiceOptions options;
+    std::function<std::uint8_t(const apdu::SetAttribute&)> write;
+    std::function<std::optional<MethodSchema>(model::Omd)> lookup;
+    decltype(MutationHandlers::on_action) action;
     apdu::Apdu request, response;
     session::Session::ExchangeHandler complete;
     std::shared_ptr<ITimer> timer, deadline;
@@ -218,6 +222,53 @@ struct Job : std::enable_shared_from_this<Job> {
         });
     }
 
+    void action_complete(ActionValue result) {
+        if (auto normal = std::get_if<apdu::ActionResponse>(&response)) {
+            auto& item = normal->methods[index++];
+            item.dar = result.dar;
+            item.data = std::move(result.data);
+            then_step();
+        } else {
+            auto& item = std::get<apdu::ActionThenGetResponse>(response).items[index].action;
+            item.dar = result.dar;
+            item.data = std::move(result.data);
+            wait_read(std::get<apdu::ActionThenGetRequest>(request).items[index].delay_seconds);
+        }
+    }
+
+    void invoke(const apdu::ActionMethod& item) {
+        if (!lookup) {
+            action_complete(objects->invoke(item.method, item.parameter));
+            return;
+        }
+        // 每次只向业务层提交一项。即使同步拒绝也排队推进，避免长列表递归耗尽栈。
+        const auto schema = lookup(item.method);
+        const auto token = ++generation;
+        auto deliver = [weak = weak_from_this(), token, schema](ActionValue result) {
+            if (const auto job = weak.lock())
+                job->executor->post([weak, token, schema, result = std::move(result)]() mutable {
+                    const auto live = weak.lock();
+                    if (!live || !live->active() || token != live->generation) return;
+                    ++live->generation;
+                    live->cancel = {};
+                    if (result.data && schema && schema->return_type &&
+                        result.data->type() != *schema->return_type)
+                        result = {7, {}};
+                    live->action_complete(std::move(result));
+                });
+        };
+        if (!schema) return deliver({4, {}});
+        if (item.method.mode || !schema->executable) return deliver({3, {}});
+        if (schema->parameter_type && item.parameter.type() != *schema->parameter_type)
+            return deliver({7, {}});
+        if (!action) return deliver({3, {}});
+        try {
+            cancel = action(item.method, item.parameter, deliver);
+        } catch (...) {
+            deliver({255, {}});
+        }
+    }
+
     void then_step() {
         if (!active()) {
             finish(Error{ErrorCode::closed, 0, "ThenGet association ended"});
@@ -230,19 +281,17 @@ struct Job : std::enable_shared_from_this<Job> {
             }
             const auto& a = q->items[index];
             std::get<apdu::SetThenGetResponse>(response).items[index].set.dar =
-                objects->write(a.set.attribute, a.set.value);
+                write ? write(a.set) : objects->write(a.set.attribute, a.set.value);
             wait_read(a.delay_seconds);
         } else {
-            const auto& q2 = std::get<apdu::ActionThenGetRequest>(request);
-            if (index == q2.items.size()) {
-                finish(std::move(response));
-                return;
+            if (const auto normal = std::get_if<apdu::ActionRequest>(&request)) {
+                if (index == normal->methods.size()) return finish(std::move(response));
+                invoke(normal->methods[index]);
+            } else {
+                const auto& items = std::get<apdu::ActionThenGetRequest>(request).items;
+                if (index == items.size()) return finish(std::move(response));
+                invoke(items[index].action);
             }
-            const auto& a = q2.items[index];
-            auto result = objects->invoke(a.action.method, a.action.parameter);
-            std::get<apdu::ActionThenGetResponse>(response).items[index].action = {
-                a.action.method, result.dar, std::move(result.data)};
-            wait_read(a.delay_seconds);
         }
     }
 
@@ -422,7 +471,8 @@ struct Job : std::enable_shared_from_this<Job> {
             finish(apdu::Apdu{r});
             return;
         }
-        if (std::holds_alternative<apdu::SetThenGetRequest>(request) ||
+        if (std::holds_alternative<apdu::ActionRequest>(request) ||
+            std::holds_alternative<apdu::SetThenGetRequest>(request) ||
             std::holds_alternative<apdu::ActionThenGetRequest>(request)) {
             response = failed(request, 255);
             then_step();
@@ -464,6 +514,53 @@ struct Job : std::enable_shared_from_this<Job> {
     }
 };
 }  // namespace
+
+ServerService::ServerService(std::shared_ptr<session::Session> session,
+                             std::shared_ptr<Device> device, std::shared_ptr<IExecutor> executor,
+                             MutationHandlers handlers)
+    : ServerService(session, device ? device->objects() : nullptr) {
+    if (!executor) throw std::invalid_argument("null session executor");
+    // 只在本连接的远端写入成功、且设备已释放锁后通知，避免共享设备串发事件。
+    auto write = [device, observer = std::move(handlers.on_write)](
+                     const apdu::SetAttribute& item) -> std::uint8_t {
+        const auto dar = device->write(item.attribute, item.value);
+        if (!dar && observer) {
+            try {
+                observer(item.attribute, item.value);
+            } catch (...) {
+            }
+        }
+        return dar;
+    };
+    session->set_set_handler([write](const apdu::SetRequest& request) {
+        apdu::SetResponse response;
+        for (const auto& item : request.attributes)
+            response.attributes.push_back({item.attribute, write(item)});
+        return response;
+    });
+    session->set_mutation_handler(
+        [weak = std::weak_ptr<session::Session>(session), device, executor, write,
+         action = std::move(handlers.on_action)](apdu::Apdu request,
+                                                 session::Session::ExchangeHandler complete) {
+            auto job = std::make_shared<Job>();
+            job->session = weak;
+            job->objects = device->objects();
+            job->executor = executor;
+            job->write = write;
+            job->lookup = [device](model::Omd method) { return device->method_schema(method); };
+            job->action = action;
+            job->request = std::move(request);
+            job->complete = std::move(complete);
+            job->start();
+            // 会话持有任务直至响应或取消，业务层只持有弱引用，超时后无法继续下一项。
+            return [job] {
+                job->executor->post([job] {
+                    job->stop_target();
+                    job->finish(Error{ErrorCode::cancelled, 0, "device operation cancelled"});
+                });
+            };
+        });
+}
 
 AdvancedService::AdvancedService(std::shared_ptr<session::Session> session,
                                  std::shared_ptr<ObjectRegistry> objects,

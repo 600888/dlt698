@@ -5,7 +5,7 @@
 #include <dlt698/app/connection.hpp>
 #include <dlt698/export.hpp>
 #include <dlt698/service/device.hpp>
-#include <dlt698/session/session.hpp>
+#include <dlt698/service/service.hpp>
 #include <dlt698/transport/serial.hpp>
 #include <dlt698/transport/serial_link.hpp>
 
@@ -42,6 +42,14 @@ class Server {
      * @throws std::invalid_argument 设备为空或连接上限为零。
      */
     DLT698_API Server(std::shared_ptr<service::Device> device, ServerOptions options = {});
+    /** @brief 使用共享设备和独立的写入通知、异步方法处理器创建服务器。
+     * @param[in] device 非空共享设备，停止后保留声明及数据。
+     * @param[in] options 协议配置、连接预算及诊断回调。
+     * @param[in] handlers 工作线程调用的非阻塞处理器，随服务器持有并在重启时复用。
+     * @throws std::invalid_argument 设备为空或连接上限为零。
+     */
+    DLT698_API Server(std::shared_ptr<service::Device> device, ServerOptions options,
+                      service::MutationHandlers handlers);
     /** @brief 请求关闭并等待线程结束；在自身回调内销毁时由受管理的收尾线程负责回收。
      * @note 不抛异常，不丢弃取消回调；用户回调不得无限阻塞。
      */

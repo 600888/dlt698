@@ -1,6 +1,7 @@
 /** @file client_test.cpp
  * @brief 托管客户端配对、原码、超时、取消和回调生命周期的真实回环验证。
  */
+#include <atomic>
 #include <dlt698/app.hpp>
 #include <future>
 
@@ -18,7 +19,7 @@ std::uint16_t frequency(Client& client) {
     return std::get<model::Data>(result.value()).as<model::UInt16>().value;
 }
 
-/** @brief 测试专用分层服务端，覆盖高层 Device 暂未提供的远端写入/方法/记录和故障。 */
+/** @brief 测试专用分层服务端，覆盖自定义 provider 的远端写入、方法、记录和故障。 */
 struct Endpoint {
     std::shared_ptr<transport::IoRuntime> runtime = std::make_shared<transport::IoRuntime>();
     std::shared_ptr<transport::TcpListener> listener;
@@ -333,4 +334,36 @@ TEST_CASE("TCP 失败可重新连接且对端释放通知结束高层关联", "[
     CHECK(client.state() == ClientState::disconnected);
     CHECK(client.get({0x200F, 2, 0}).error().code == ErrorCode::not_associated);
     REQUIRE(client.disconnect());
+}
+
+TEST_CASE("托管服务器逐项写入并在设备锁外通知，异步方法只接受首次完成", "[app][server]") {
+    auto device = std::make_shared<service::Device>();
+    const model::Oad point{0xffff, 2, 0};
+    REQUIRE(device->define_attribute(point, model::UInt16{42}, true));
+    REQUIRE(
+        device->define_method({0xffff, 1, 0}, model::DataType::uint16, model::DataType::uint16));
+    service::MutationHandlers handlers;
+    std::atomic<unsigned> writes{0};
+    handlers.on_write = [&](const auto& attribute, const auto& value) {
+        if (std::get<model::Data>(device->get(attribute)) == value) ++writes;
+        throw std::runtime_error("observer failure");
+    };
+    handlers.on_action = [](model::Omd, model::Data arg, auto complete) {
+        complete({0, arg});
+        complete({255, {}});
+        return session::Session::BackendCancel{};
+    };
+    Server server(device, {}, handlers);
+    REQUIRE(server.start_tcp("127.0.0.1", 0));
+    Client client;
+    REQUIRE(client.connect_tcp("127.0.0.1", server.local_port()));
+    REQUIRE(server.set(point, model::UInt16{43}));
+    CHECK(client.set(point, model::UInt32{44}).value() == 7);
+    CHECK(client.set(point, model::UInt16{44}).value() == 0);
+    CHECK(writes.load() == 1);
+    const auto action = client.action({0xffff, 1, 0}, model::UInt16{9});
+    REQUIRE(action);
+    REQUIRE(action.value().data);
+    CHECK(action.value().data->as<model::UInt16>().value == 9);
+    REQUIRE(server.stop());
 }

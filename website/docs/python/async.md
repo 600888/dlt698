@@ -37,6 +37,40 @@ if __name__ == "__main__":
 
 `server.set(...)` 是本地更新，保持同步调用；`start_tcp()`、`stop()` 和客户端 I/O 使用 `await`。已有同步服务器也可搭配 AsyncClient。完整服务端示例见 [async_server.py](https://github.com/600888/dlt698/blob/main/python/examples/async_server.py)。
 
+## 异步服务器的远端写入和方法
+
+下例用自定义 OAD `FFFF0200` 发布一个可写的 UInt16 值。方法 `FFFF0100` 接收同类型参数，更新设备并返回新值。使用 `async with` 退出时会自动等待 `aclose()`。
+
+```python
+from dlt698 import AsyncServer, Data, DataType, Device, Oad, Omd
+
+async def serve(stop_event):
+    point = Oad(oi=0xFFFF, attribute=2)
+    device = Device()
+    device.define_attribute(oad=point, value=Data.uint16(42), writable=True)
+    device.define_method(omd=Omd(oi=0xFFFF, method=1), parameter_type=DataType.uint16)
+
+    def on_write(oad, value):
+        print("远端写入", oad.oi, value.as_uint16())
+
+    async def on_action(omd, parameter):
+        device.set(point, parameter)
+        return parameter
+
+    async with AsyncServer(device, on_write=on_write, on_action=on_action) as server:
+        await server.start_tcp("127.0.0.1", 6980)
+        await stop_event.wait()
+```
+
+- 首次发布时指定 `writable=True` 才授予远端写权限。标准属性还须符合目录写权限和设备布局。重复声明会抛出 `Dlt698Error`，后续用 `device.set` 更新且保留权限。数组和结构的一级元素索引从 1 开始。
+- SET、SET 列表与 SetThenGet 共用权限和类型校验。每项成功后通知接收请求的服务器。通知不改变 DAR，本地更新和失败写入均不通知。SetThenGet 按协议延时后读取最新值，不等待通知完成。
+- `define_method` 接受模式零、编号 1 至 255 的 OMD。可选 `parameter_type` 和 `return_type` 分别约束参数和实际返回的数据。ACTION 列表逐项等待完成，ActionThenGet 在方法完成后开始延时读取。
+- `on_action` 返回 `Data` 表示成功并携带数据，返回 `None` 表示成功无数据，整数表示 DAR，也可以返回 `dlt698.service.ActionValue(dar=..., data=...)`。未声明的方法返回 DAR 4，无处理器或模式不支持返回 3，类型不匹配返回 7，回调异常返回 255。
+- 两个回调都可以用普通函数或协程。不要同步阻塞事件循环。回调异常由 loop 的异常处理器接收。断连、超时和停服会取消未完成的方法，协程应在清理后继续传播 `CancelledError`。超时不会撤销已发生的业务操作。
+- 每台服务器的设备回调队列最多缓存 256 项、1 MiB 编码值，同时运行的回调最多 256 个。过载时丢弃新写入通知，拒绝新方法并返回 DAR 255，可通过 `server.dropped_events` 查看包含诊断事件的累计丢弃数。停服不保证未完成的通知送达。
+
+完整回环示例见 [async_mutations.py](https://github.com/600888/dlt698/blob/main/python/examples/async_mutations.py)。
+
 ## 串口与其他操作
 
 下面程序需要真实串口和设备：

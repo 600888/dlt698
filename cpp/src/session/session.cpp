@@ -118,7 +118,7 @@ struct Session::Impl : std::enable_shared_from_this<Impl> {
     std::optional<Pending> pending;
     std::array<Clock::time_point, 64> reusable{};
     unsigned next_id = 0;
-    AdvancedRequestHandler advanced_handler;
+    AdvancedRequestHandler advanced_handler, mutation_handler;
     ReportHandler report_handler;
     FollowHandler follow_handler;
     std::function<void()> acd_handler;
@@ -839,11 +839,16 @@ struct Session::Impl : std::enable_shared_from_this<Impl> {
     }
 
     void serve_advanced(apdu::Apdu request) {
-        const auto bit = apdu::advanced_capability(request);
+        // 普通 ACTION 也可异步完成，保留原协商位和列表语义，复用超时与迟到响应隔离。
+        const auto action = std::get_if<apdu::ActionRequest>(&request);
+        const auto bit = action ? (action->list ? 13u : 12u) : apdu::advanced_capability(request);
+        const auto& backend = mutation_handler && (action || bit == 9 || bit == 14)
+                                  ? mutation_handler
+                                  : advanced_handler;
         if (options.role != Role::server || bit == 65) return;
         const auto id = id_of(request);
         const auto tag = tag_of(request);
-        if (state != State::associated || !negotiated(bit) || !advanced_handler) {
+        if (state != State::associated || !negotiated(bit) || !backend) {
             send(apdu::ErrorResponse{true, id, 2, tag});
             return;
         }
@@ -878,7 +883,8 @@ struct Session::Impl : std::enable_shared_from_this<Impl> {
                         std::visit(
                             [&](auto& v) {
                                 using T = std::decay_t<decltype(v)>;
-                                if constexpr (std::is_same_v<T, apdu::GetMd5Response> ||
+                                if constexpr (std::is_same_v<T, apdu::ActionResponse> ||
+                                              std::is_same_v<T, apdu::GetMd5Response> ||
                                               std::is_same_v<T, apdu::SetThenGetResponse> ||
                                               std::is_same_v<T, apdu::ActionThenGetResponse> ||
                                               std::is_same_v<T, apdu::ProxyResponse>) {
@@ -897,7 +903,7 @@ struct Session::Impl : std::enable_shared_from_this<Impl> {
                     return;
                 self->shutdown({ErrorCode::timeout, 0, "advanced backend timeout"});
             });
-            advanced_cancel = advanced_handler(std::move(request), complete);
+            advanced_cancel = backend(std::move(request), complete);
         } catch (...) {
             complete(Error{ErrorCode::invalid_value, 0, "advanced backend exception"});
         }
@@ -1405,6 +1411,10 @@ struct Session::Impl : std::enable_shared_from_this<Impl> {
             return;
         }
         if (auto request = std::get_if<apdu::ActionRequest>(&message)) {
+            if (mutation_handler) {
+                serve_advanced(std::move(message));
+                return;
+            }
             serve_mutation<apdu::ActionRequest, apdu::ActionResponse>(*request, action_handler,
                                                                       request->list ? 13 : 12);
             return;
@@ -1714,6 +1724,13 @@ void Session::async_exchange(apdu::Apdu request, ExchangeHandler handler) {
             return;
         }
         self->submit(Impl::Kind::advanced, std::move(request), std::move(handler));
+    });
+}
+
+void Session::set_mutation_handler(AdvancedRequestHandler handler) {
+    const std::weak_ptr<Impl> weak = impl_;
+    impl_->executor->post([weak, handler = std::move(handler)]() mutable {
+        if (const auto self = weak.lock()) self->mutation_handler = std::move(handler);
     });
 }
 

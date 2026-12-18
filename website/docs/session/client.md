@@ -49,7 +49,7 @@ dlt698_client
 | `set/set_list` | 原始 DAR 或逐项 DAR，不回滚部分成功 |
 | `action/action_list` | DAR 及可选 Data，不自动重试 |
 
-外层 `Result` 成功表示收到合法结果，还需检查 DAR。托管 Server 的本地 `set` 默认只读地发布数据，因此客户端远端 SET 返回 DAR=3；需要可写属性、方法或记录的服务器仍通过已有高级 schema/provider 接入。
+外层 `Result` 成功表示收到合法结果，还需检查 DAR。托管 Server 的本地 `set` 默认只读地发布数据，因此客户端远端 SET 返回 DAR=3；可写属性和方法通过[托管服务器](server.md#远端写入和异步方法)显式注册，记录查询仍使用高级 schema/provider。
 
 ```cpp
 auto value = client.get({0x200F, 2, 0});

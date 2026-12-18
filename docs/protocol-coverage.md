@@ -38,7 +38,7 @@
 | 标准记录与能力筛选 | 4 个记录入口、5 个记录列，完整目录共 131 个 OI；模板及 MemoryRecords、读取计划和显式点位探测已实现 | 日/月冻结、掉电/初始化事件投影；RSD 0/1/2/9、平面 OAD、预算及原子快照；按行 GET Next；全零功能位按未知，不推断 OAD 存在 | standard_records_test、installed_consumer、dlt698_standard_records；范围见[标准记录](../website/docs/protocol/standard-records.md) |
 | 传输层 CLI | tcp_server/client、rtu_server/client、master/terminal 已实现 | 服务端与客户端各一个独立程序，共用模拟对象目录；TCP 拨号方向独立；串口无连接概念，服务端直接应答 | 独立进程 TCP：tcp_server 接受 4 个客户端 × get/set/action/record；master/terminal 双向拨号共 8 次 |
 | Python 绑定和分发 | 未开始 | C++ 稳定阶段之后进行 | 待补 |
-| 托管两端与设备数据 | app::Server、app::Client、service::Device、app 安装目标及配对示例已实现 | TCP 多连接、自动 LINK/CONNECT、同步读写/方法/记录、阶段超时及取消；数据跨连接/停止保留；串口自动适配；高层服务器值只读；provider/外部运行时/重拨待后续 | device、app、installed_consumer；真实串口和独立设备互操作未验证；见[服务器](../website/docs/session/server.md)和[客户端](../website/docs/session/client.md) |
+| 托管两端与设备数据 | app::Server、app::Client、service::Device、app 安装目标及配对示例已实现 | TCP 多连接、自动 LINK/CONNECT、同步读写/方法/记录、阶段超时及取消；数据跨连接/停止保留；串口自动适配；托管服务器默认只读，可显式授权 SET、SetThenGet 及异步 ACTION、ActionThenGet；provider/外部运行时/重拨待后续 | device、app、installed_consumer；真实串口和独立设备互操作未验证；见[服务器](../website/docs/session/server.md)和[客户端](../website/docs/session/client.md) |
 
 ## Data 标签覆盖
 

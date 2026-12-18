@@ -208,7 +208,7 @@ const standard::DeviceLayout layout{standard::Wiring::three_phase, tariff_count,
 
 **标准元数据标注可写**，只表示 DL/T 698.45 允许写这个属性。**运行时是否真能写，取决于设备的权限和配置。** 很多表计出厂时锁定参数，写入返回 DAR=3。
 
-托管服务器本地发布的属性**默认只读**，远端 SET 返回 DAR=3。需要可写属性和方法，仍要通过[高级分层接口](../session/object.md)接入。
+托管服务器本地发布的属性**默认只读**，远端 SET 返回 DAR=3。使用 [Device::define_attribute 和 define_method](../session/server.md#远端写入和异步方法) 可显式授权远端写入和方法执行。
 
 ## 按场景速查
 

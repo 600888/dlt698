@@ -17,9 +17,12 @@ class Server(Lifecycle):
         options: n.ServerOptions | None = None,
         *,
         on_event: Callable[[n.Event], None] | None = None,
+        _mutations: n.MutationQueue | None = None,
     ):
         super().__init__(on_event)
-        self._native = n.NativeServer(device, options or n.ServerOptions(), self._events)
+        self._native = n.NativeServer(
+            device, options or n.ServerOptions(), self._events, _mutations
+        )
 
     def set(self, attribute: n.Oad, value: n.Data) -> None:
         """发布或更新完整本地属性，失败保留旧值；数组必须符合设备布局。"""

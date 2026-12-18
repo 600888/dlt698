@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import threading
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from types import TracebackType
 from typing import Self
 
@@ -12,13 +13,20 @@ from .. import _native as n
 from ..common.errors import _from_native
 from .server import Server
 
+_ActionResult = n.ActionValue | n.Data | int | None
+_ActionHandler = Callable[[n.Omd, n.Data], _ActionResult | Awaitable[_ActionResult]]
+_WriteHandler = Callable[[n.Oad, n.Data], None | Awaitable[None]]
+
 
 class AsyncServer:
     """在所属 loop 使用的 TCP/串口服务端，设备可与同步服务器共享。
 
     接入、会话和协议 I/O 沿用 C++ app::Server 的工作线程；启动及停止等待线程
     也由 C++ ServerRunner 创建和回收，Python 只轮询完成通知，不创建工作线程。
-    Python 事件回调只在所属 loop 分发，必须及时返回。
+    on_write(oad, value) 在远端写入成功后通知，不影响协议结果。
+    on_action(omd, parameter) 只处理设备已声明的方法，返回 ActionValue、Data、
+    DAR 整数或 None（成功无数据）。两个回调都可使用 async def，在所属 loop 执行，
+    不得同步阻塞。方法异常返回 DAR 255，断连或超时会取消待完成的方法。
     启动取消后等待实际启动结束并停止，避免迟到的监听器泄漏；stop 后可重新启动，
     close/aclose 是终止入口。退出 loop 前必须 await aclose()。
     同步托管服务器对 Python 安全后端的限制同样适用。
@@ -30,10 +38,21 @@ class AsyncServer:
         options: n.ServerOptions | None = None,
         *,
         on_event: Callable[[n.Event], None] | None = None,
+        on_write: _WriteHandler | None = None,
+        on_action: _ActionHandler | None = None,
     ):
         self._loop = asyncio.get_running_loop()
         self._owner = threading.get_ident()
-        self._server = Server(device, options, on_event=on_event)
+        self._on_write = on_write
+        self._on_action = on_action
+        self._mutations = (
+            n.MutationQueue(on_write is not None, on_action is not None)
+            if on_write is not None or on_action is not None
+            else None
+        )
+        self._callbacks: dict[asyncio.Task[None], int] = {}
+        self._dropped_callbacks = 0
+        self._server = Server(device, options, on_event=on_event, _mutations=self._mutations)
         self._runner = n.ServerRunner(self._server._native)
         self._pending: asyncio.Future[None] | None = None
         self._lock = asyncio.Lock()
@@ -54,11 +73,83 @@ class AsyncServer:
             self._pending is not None
             or (
                 not self._closing
-                and self._on_event is not None
-                and self._server.state == n.ServerState.running
+                and (self._on_event is not None or self._mutations is not None)
+                and (
+                    self._server.state == n.ServerState.running
+                    or (
+                        self._mutations is not None and self._server.state == n.ServerState.stopping
+                    )
+                )
             )
         ):
             self._handle = self._loop.call_later(0.001, self._dispatch)
+
+    async def _invoke(self, token: int, descriptor: n.Oad | n.Omd, value: n.Data) -> None:
+        queue = self._mutations
+        assert queue is not None
+        if self._closing or (token and not queue.active(token)):
+            return
+        try:
+            if isinstance(descriptor, n.Oad):
+                assert self._on_write is not None
+                notification = self._on_write(descriptor, value)
+                if notification is not None:
+                    await notification
+                return
+            assert self._on_action is not None
+            result = self._on_action(descriptor, value)
+            if inspect.isawaitable(result):
+                result = await result
+            if isinstance(result, n.ActionValue):
+                response = result
+            elif isinstance(result, n.Data):
+                response = n.ActionValue(data=result)
+            elif result is None:
+                response = n.ActionValue()
+            elif type(result) is int:
+                response = n.ActionValue(dar=result)
+            else:
+                raise TypeError("on_action must return ActionValue, Data, int or None")
+            queue.complete(token, response)
+        except asyncio.CancelledError:
+            if token:
+                queue.complete(token, n.ActionValue(dar=255))
+            raise
+        except Exception as error:
+            if token:
+                queue.complete(token, n.ActionValue(dar=255))
+            self._loop.call_exception_handler(
+                {"message": "dlt698 server callback failed", "exception": error}
+            )
+
+    def _dispatch_mutations(self) -> None:
+        queue = self._mutations
+        if queue is None:
+            return
+        # 已断开的连接可能仍有协程挂起，按原生标识取消，避免重启后误交付旧结果。
+        for task, token in self._callbacks.items():
+            expired = self._stop_requested or (token and not queue.active(token))
+            if expired and not task.done() and not task.cancelling():
+                task.cancel()
+        for token, descriptor, value in queue.drain():
+            if self._closing or self._stop_requested:
+                break
+            # 限制慢业务协程积压，原生队列每次 drain 后也不能无限创建任务。
+            if len(self._callbacks) >= 256:
+                if token:
+                    queue.complete(token, n.ActionValue(dar=255))
+                self._dropped_callbacks += 1
+                continue
+            task = self._loop.create_task(self._invoke(token, descriptor, value))
+            self._callbacks[task] = token
+            task.add_done_callback(self._callbacks.pop)
+
+    async def _cancel_callbacks(self) -> None:
+        tasks = [task for task in self._callbacks if task is not asyncio.current_task()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     def _dispatch(self) -> None:
         self._handle = None
@@ -81,6 +172,7 @@ class AsyncServer:
                             )
                         )
             if not self._closing:
+                self._dispatch_mutations()
                 self._server.dispatch_events()
         except Exception as error:
             self._loop.call_exception_handler(
@@ -139,6 +231,9 @@ class AsyncServer:
                     cancelled.add_note(f"dlt698 server cleanup failed: {error}")
                 raise
             finally:
+                # 启停被取消时也要清理已派发的业务协程，防止跨运行保留旧任务。
+                if self.state == n.ServerState.stopped and self._callbacks:
+                    await self._cancel_callbacks()
                 self._cancel_dispatch()
                 self._schedule()
 
@@ -182,6 +277,9 @@ class AsyncServer:
         """非阻塞请求停止；await stop() 确认收尾完成后才能重新启动。"""
         self._check_loop(allow_closing=True)
         self._stop_requested = True
+        for task in self._callbacks:
+            if task is not asyncio.current_task():
+                task.cancel()
         self._cancel_dispatch()
         self._server.request_stop()
         self._schedule()
@@ -210,6 +308,11 @@ class AsyncServer:
     async def _finish_close(self) -> None:
         async with self._lock:
             await self._wait_native(self._runner.stop)
+        if self._mutations is not None:
+            self._mutations.drain()
+        await self._cancel_callbacks()
+        self._on_write = None
+        self._on_action = None
 
     async def aclose(self) -> None:
         """幂等等待终止收尾；调用者取消不会取消仍在执行的原生停止操作。"""
@@ -239,8 +342,9 @@ class AsyncServer:
 
     @property
     def dropped_events(self) -> int:
-        """有界诊断队列因条数或字节预算超限丢弃的事件总数。"""
-        return self._server.dropped_events
+        """诊断及设备回调因队列或并发预算超限丢弃的事件总数。"""
+        native = self._mutations.dropped if self._mutations is not None else 0
+        return self._server.dropped_events + native + self._dropped_callbacks
 
     async def __aenter__(self) -> Self:
         self._check_loop()

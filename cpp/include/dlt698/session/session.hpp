@@ -11,6 +11,10 @@
 #include <dlt698/session/traffic.hpp>
 #include <dlt698/transport/channel.hpp>
 
+namespace dlt698::service {
+class ServerService;
+}
+
 namespace dlt698::session {
 enum class Role { client, server };
 enum class State { disconnected, preconnected, associating, associated, releasing, closed };
@@ -235,6 +239,11 @@ class Session {
     DLT698_API State state() const noexcept;
 
    private:
+    /** @brief 安装托管设备的异步 ACTION 与 ThenGet 后端，不开放代理等其他服务。
+     * @param[in] handler 在会话执行器启动任务，完成和取消约定与高级后端相同。
+     */
+    void set_mutation_handler(AdvancedRequestHandler handler);
+    friend class dlt698::service::ServerService;
     struct Impl;
     std::shared_ptr<Impl> impl_;
 };

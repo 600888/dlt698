@@ -11,6 +11,8 @@ class Snapshot final : public IObjectProvider {
     std::map<std::uint8_t, model::Data> values;
     std::map<std::uint8_t, std::size_t> sizes;
     ObjectSchema schema;
+    // 旧 define 接口预留属性预算，但在首次 set 前不对外发布。
+    std::vector<AttributeSchema> declared;
 
     ObjectValue read(const model::Oad& attribute) override {
         if (attribute.attribute & 0xe0) return std::uint8_t{3};
@@ -31,7 +33,6 @@ class Snapshot final : public IObjectProvider {
 struct Device::Impl {
     DeviceOptions options;
     std::shared_ptr<ObjectRegistry> objects = std::make_shared<ObjectRegistry>();
-    std::map<std::uint16_t, ObjectSchema> definitions;
     std::map<std::uint16_t, std::shared_ptr<Snapshot>> snapshots;
     std::size_t bytes = 0;
     std::size_t attributes = 0;
@@ -39,71 +40,94 @@ struct Device::Impl {
 
     explicit Impl(DeviceOptions value) : options(std::move(value)) {}
 
-    Result<void> publish(model::Oad attribute, model::Data value) {
+    std::shared_ptr<Snapshot> prepare(std::uint16_t oi) const {
+        const auto it = snapshots.find(oi);
+        if (it != snapshots.end()) return std::make_shared<Snapshot>(*it->second);
+        auto next = std::make_shared<Snapshot>();
+        next->schema.oi = oi;
+        if (const auto object = standard::find_object(oi)) next->schema.name = object->name;
+        return next;
+    }
+
+    void commit(const std::shared_ptr<Snapshot>& next) {
+        // 目录切换前完成所有可能分配内存的准备工作，旧快照仍可供并发 GET 使用。
+        auto prepared = snapshots;
+        prepared.insert_or_assign(next->schema.oi, next);
+        objects->publish_object(next->schema, next);
+        snapshots.swap(prepared);
+    }
+
+    Result<void> publish(model::Oad attribute, model::Data value,
+                         std::optional<bool> writable = {}) {
         if (!attribute.attribute || attribute.attribute > 31 || attribute.index)
             return Error{ErrorCode::invalid_value, 0, "complete attribute OAD required"};
-        AttributeSchema selected;
-        const auto definition = definitions.find(attribute.oi);
-        if (definition != definitions.end()) {
-            bool found = false;
-            for (const auto& a : definition->second.attributes)
-                if (a.number == attribute.attribute) {
-                    selected = a;
-                    found = true;
-                }
-            if (!found) return Error{ErrorCode::unsupported_tag, 0, "undefined custom attribute"};
-            if (selected.type != value.type())
-                return Error{ErrorCode::invalid_value, 0, "custom attribute type"};
-        } else {
+        const auto current = snapshots.find(attribute.oi);
+        const Snapshot* old = current == snapshots.end() ? nullptr : current->second.get();
+        const bool published = old && old->values.count(attribute.attribute);
+        std::optional<AttributeSchema> declared;
+        if (old) {
+            for (const auto& a : old->declared)
+                if (a.number == attribute.attribute) declared = a;
+            for (const auto& a : old->schema.attributes)
+                if (a.number == attribute.attribute) declared = a;
+        }
+        // 只有显式声明才能创建自定义点位或授予写权限；set 永远保留原权限。
+        if (writable.has_value() && declared)
+            return Error{ErrorCode::busy, 0, "duplicate device attribute"};
+        if (standard::find_object(attribute.oi)) {
             auto valid = standard::validate_value(attribute, value, options.layout, options.limits);
             if (!valid) return valid.error();
-            const auto standard = standard::find_attribute(attribute);
-            if (!standard || !standard->readable)
-                return Error{ErrorCode::unsupported_service, 0, "unreadable standard attribute"};
-            selected = {attribute.attribute, standard->type, true, false, false};
+            const auto spec = standard::find_attribute(attribute);
+            if (!spec || !spec->readable || (writable.value_or(false) && !spec->writable))
+                return Error{ErrorCode::unsupported_service, 0, "standard attribute permission"};
+        } else if (!declared && !writable.has_value()) {
+            return Error{ErrorCode::unsupported_tag, 0, "undefined custom attribute"};
         }
+        if (declared && declared->type != value.type())
+            return Error{ErrorCode::invalid_value, 0, "device attribute type"};
+        if ((!old && snapshots.size() >= options.max_objects) ||
+            (!declared && attributes >= options.max_attributes))
+            return Error{ErrorCode::resource_limit, 0, "device schema budget"};
         auto encoded = codec::encode_data(value, options.limits);
         if (!encoded) return encoded.error();
-        const auto current = snapshots.find(attribute.oi);
-        const bool new_object = current == snapshots.end();
-        const bool new_attribute =
-            new_object || !current->second->values.count(attribute.attribute);
-        const auto old_bytes = new_attribute ? 0 : current->second->sizes.at(attribute.attribute);
+        const auto old_bytes = published ? old->sizes.at(attribute.attribute) : 0;
         const auto size = encoded.value().size();
         if (size > options.max_value_bytes - (bytes - old_bytes))
             return Error{ErrorCode::resource_limit, 0, "device value bytes"};
-        // 自定义声明已预占对象/属性预算；标准点位仅在首次成功发布时占用。
-        if (definition == definitions.end()) {
-            if (new_object) {
-                std::size_t standard_objects = 0;
-                for (const auto& entry : snapshots)
-                    if (!definitions.count(entry.first)) ++standard_objects;
-                if (standard_objects + definitions.size() >= options.max_objects)
-                    return Error{ErrorCode::resource_limit, 0, "device objects"};
-            }
-            if (new_attribute && attributes >= options.max_attributes)
-                return Error{ErrorCode::resource_limit, 0, "device attributes"};
-        }
-        auto next = new_object ? std::make_shared<Snapshot>()
-                               : std::make_shared<Snapshot>(*current->second);
-        if (new_object) {
-            next->schema.oi = attribute.oi;
-            next->schema.name = definition == definitions.end()
-                                    ? standard::find_object(attribute.oi)->name
-                                    : definition->second.name;
-        }
+        auto next = prepare(attribute.oi);
+        if (!published)
+            next->schema.attributes.push_back(
+                {attribute.attribute, value.type(), true, writable.value_or(false), false});
         next->values.insert_or_assign(attribute.attribute, std::move(value));
         next->sizes.insert_or_assign(attribute.attribute, size);
-        if (new_attribute) next->schema.attributes.push_back(selected);
-        // 先准备完整状态；目录原子切换 schema/provider 后只做不抛异常的交换与计数。
-        // 运行中新增同一 OI 的其他属性时，旧属性及已交付的快照保持有效。
-        auto prepared = snapshots;
-        prepared.insert_or_assign(attribute.oi, next);
-        objects->publish_object(next->schema, next);
-        snapshots.swap(prepared);
+        commit(next);
         bytes = bytes - old_bytes + size;
-        if (new_attribute && definition == definitions.end()) ++attributes;
+        if (!declared) ++attributes;
         return {};
+    }
+
+    Result<void> element(model::Oad attribute, model::Data value) {
+        const auto object = snapshots.find(attribute.oi);
+        if (object == snapshots.end())
+            return Error{ErrorCode::unsupported_tag, 0, "unpublished object"};
+        const auto it = object->second->values.find(attribute.attribute);
+        if (it == object->second->values.end())
+            return Error{ErrorCode::unsupported_tag, 0, "unpublished attribute"};
+        const auto& complete = it->second;
+        const std::vector<model::Data>* elements = nullptr;
+        if (complete.type() == model::DataType::array)
+            elements = &complete.as<model::Array>().value;
+        if (complete.type() == model::DataType::structure)
+            elements = &complete.as<model::Structure>().value;
+        if (!elements || attribute.index > elements->size() ||
+            (*elements)[attribute.index - 1].type() != value.type())
+            return Error{ErrorCode::invalid_value, 0, "element index/type"};
+        auto changed = *elements;
+        changed[attribute.index - 1] = std::move(value);
+        attribute.index = 0;
+        return publish(attribute, complete.type() == model::DataType::array
+                                      ? model::Data{model::Array{std::move(changed)}}
+                                      : model::Data{model::Structure{std::move(changed)}});
     }
 };
 
@@ -126,26 +150,57 @@ Result<void> Device::set_element(model::Oad attribute, model::Data value) {
     if (!attribute.index || !attribute.attribute || attribute.attribute > 31)
         return Error{ErrorCode::invalid_value, 0, "element OAD required"};
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->element(attribute, std::move(value));
+}
+
+Result<void> Device::define_attribute(model::Oad attribute, model::Data value, bool writable) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->publish(attribute, std::move(value), writable);
+}
+
+Result<void> Device::define_method(model::Omd method, std::optional<model::DataType> parameter_type,
+                                   std::optional<model::DataType> return_type) {
+    if (!method.method || method.mode) return Error{ErrorCode::invalid_value, 0, "method OMD"};
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->snapshots.count(method.oi) && impl_->snapshots.size() >= impl_->options.max_objects)
+        return Error{ErrorCode::resource_limit, 0, "device objects"};
+    auto next = impl_->prepare(method.oi);
+    for (const auto& item : next->schema.methods)
+        if (item.number == method.method)
+            return Error{ErrorCode::busy, 0, "duplicate device method"};
+    next->schema.methods.push_back({method.method, parameter_type, return_type, true});
+    impl_->commit(next);
+    return {};
+}
+
+std::optional<MethodSchema> Device::method_schema(model::Omd method) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto object = impl_->snapshots.find(method.oi);
+    if (object != impl_->snapshots.end())
+        for (const auto& item : object->second->schema.methods)
+            if (item.number == method.method) return item;
+    return {};
+}
+
+std::uint8_t Device::write(model::Oad attribute, model::Data value) {
+    if (attribute.attribute & 0xe0) return 3;
+    std::lock_guard<std::mutex> lock(impl_->mutex);
     const auto object = impl_->snapshots.find(attribute.oi);
-    if (object == impl_->snapshots.end())
-        return Error{ErrorCode::unsupported_tag, 0, "unpublished object"};
-    const auto it = object->second->values.find(attribute.attribute);
-    if (it == object->second->values.end())
-        return Error{ErrorCode::unsupported_tag, 0, "unpublished attribute"};
-    const auto& complete = it->second;
-    const std::vector<model::Data>* elements = nullptr;
-    if (complete.type() == model::DataType::array) elements = &complete.as<model::Array>().value;
-    if (complete.type() == model::DataType::structure)
-        elements = &complete.as<model::Structure>().value;
-    if (!elements || attribute.index > elements->size() ||
-        (*elements)[attribute.index - 1].type() != value.type())
-        return Error{ErrorCode::invalid_value, 0, "element index/type"};
-    auto changed = *elements;
-    changed[attribute.index - 1] = std::move(value);
-    attribute.index = 0;
-    return impl_->publish(attribute, complete.type() == model::DataType::array
-                                         ? model::Data{model::Array{std::move(changed)}}
-                                         : model::Data{model::Structure{std::move(changed)}});
+    if (object == impl_->snapshots.end()) return 4;
+    // 权限、索引和类型均以最新快照为准，元素写入不能覆盖并发更新的其他元素。
+    for (const auto& item : object->second->schema.attributes) {
+        if (item.number != attribute.attribute) continue;
+        if (!item.writable) return 3;
+        if (attribute.index) {
+            const auto current = object->second->read(attribute);
+            if (const auto dar = std::get_if<std::uint8_t>(&current)) return *dar;
+        }
+        auto result = attribute.index ? impl_->element(attribute, std::move(value))
+                                      : impl_->publish(attribute, std::move(value));
+        if (result) return 0;
+        return result.error().code == ErrorCode::resource_limit ? 255 : 7;
+    }
+    return 4;
 }
 
 ObjectValue Device::get(model::Oad attribute) const { return impl_->objects->read(attribute); }
@@ -161,19 +216,15 @@ Result<void> Device::define(ObjectSchema schema) {
         seen[a.number] = true;
     }
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (impl_->definitions.count(schema.oi) || impl_->snapshots.count(schema.oi))
-        return Error{ErrorCode::busy, 0, "duplicate device OI"};
-    // 已发布自定义对象也在 definitions 中，不能重复计算对象数。
-    std::size_t standard_objects = 0;
-    for (const auto& entry : impl_->snapshots)
-        if (!impl_->definitions.count(entry.first)) ++standard_objects;
-    if (standard_objects + impl_->definitions.size() >= impl_->options.max_objects ||
+    if (impl_->snapshots.count(schema.oi)) return Error{ErrorCode::busy, 0, "duplicate device OI"};
+    if (impl_->snapshots.size() >= impl_->options.max_objects ||
         schema.attributes.size() > impl_->options.max_attributes - impl_->attributes)
         return Error{ErrorCode::resource_limit, 0, "device schema budget"};
-    const auto count = schema.attributes.size();
-    const auto oi = schema.oi;
-    impl_->definitions.emplace(oi, std::move(schema));
-    impl_->attributes += count;
+    auto next = impl_->prepare(schema.oi);
+    next->schema.name = std::move(schema.name);
+    next->declared = std::move(schema.attributes);
+    impl_->snapshots.emplace(schema.oi, next);
+    impl_->attributes += next->declared.size();
     return {};
 }
 

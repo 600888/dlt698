@@ -42,6 +42,25 @@ class Device {
      * @note 可在运行中由业务线程调用；本地更新不授予远端 SET 权限。
      */
     DLT698_API Result<void> set(model::Oad attribute, model::Data value);
+    /** @brief 一次声明并发布完整属性，默认只读，运行中可新增不同属性。
+     * @param[in] attribute 特征及索引为零、编号为 1 至 31 的 OAD。
+     * @param[in] value 初值，自定义属性以此确定类型，标准属性仍按目录和布局校验。
+     * @param[in] writable 是否允许远端写入整体及一级元素，标准属性须同时具备标准写权限。
+     * @return 成功或重复声明、权限、类型、布局及预算错误，失败不占用名额。
+     * @note 已声明的类型和权限不可替换，后续本地更新使用 set 或 set_element。
+     */
+    DLT698_API Result<void> define_attribute(model::Oad attribute, model::Data value,
+                                             bool writable = false);
+    /** @brief 注册可由托管服务器执行的 ACTION 方法，多个服务器可分别提供处理器。
+     * @param[in] method 方法编号 1 至 255，模式为零的完整 OMD。
+     * @param[in] parameter_type 可选的参数类型限制，空值允许任意 Data。
+     * @param[in] return_type 可选的返回数据类型限制，不要求方法必须返回数据。
+     * @return 成功或描述符、重复声明、对象数超限错误。
+     * @note 每个对象最多 255 个方法，没有服务器处理器时拒绝执行。
+     */
+    DLT698_API Result<void> define_method(model::Omd method,
+                                          std::optional<model::DataType> parameter_type = {},
+                                          std::optional<model::DataType> return_type = {});
     /** @brief 更新已发布数组或结构的一个一级元素。
      * @param[in] attribute 特征零、非零索引的 OAD；索引从 1 开始。
      * @param[in] value 元素的精确类型值。
@@ -56,15 +75,27 @@ class Device {
     /** @brief 声明厂家自定义只读数据对象，不发布未设置的属性。
      * @param[in] schema 未收录的 OI，至少一个普通只读属性；不支持方法或记录声明。
      * @return 成功或重复定义、标准 OI 冲突、非法 schema 及资源错误。
-     * @note 类型声明后不能替换；远端写入和动态 provider 使用现有高级分层 API。
+     * @note 类型声明后不能替换；需要授权远端写入时使用 define_attribute 单独声明。
      */
     DLT698_API Result<void> define(ObjectSchema schema);
 
    private:
-    /** @brief 向高层服务器提供受控目录，不允许调用方绕过数据发布约定。
+    /** @brief 向托管服务提供受控目录，不允许调用方绕过数据发布约定。
      * @return 保持目录和已发布快照存活的共享引用。
      */
     DLT698_API std::shared_ptr<ObjectRegistry> objects() const;
+    /** @brief 在设备锁内检查当前权限并原子提交协议写入。
+     * @param[in] attribute 远端完整或元素 OAD。
+     * @param[in] value 拥有内存的待写协议值。
+     * @return 原始 DAR，失败不改变当前数据。
+     */
+    std::uint8_t write(model::Oad attribute, model::Data value);
+    /** @brief 按 OI 和方法编号查询声明，调用方另行检查模式。
+     * @param[in] method 目标方法描述符。
+     * @return 独立的声明副本，方法未定义时为空。
+     */
+    std::optional<MethodSchema> method_schema(model::Omd method) const;
+    friend class ServerService;
     friend class dlt698::app::Server;
     struct Impl;
     std::unique_ptr<Impl> impl_;

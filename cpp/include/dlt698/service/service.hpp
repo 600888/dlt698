@@ -69,6 +69,19 @@ class ClientService {
     std::shared_ptr<session::Session> session_;
 };
 
+/** @brief 托管设备的远端写入通知及异步方法处理器，均在会话执行器内发起。
+ * @note 回调不得阻塞执行器或强引用服务器。设备共享时各服务器独立分发。
+ */
+struct MutationHandlers {
+    /// 成功提交后逐项通知，参数仅调用期间有效。异常被隔离，不影响写入结果。
+    std::function<void(const model::Oad&, const model::Data&)> on_write;
+    /// 仅对已声明且参数合法的方法调用。参数为拥有型，可从任意线程完成一次。
+    /// 返回可选非阻塞取消函数，关联结束或超时时调用，迟到结果无效。空处理器拒绝执行。
+    std::function<session::Session::BackendCancel(model::Omd, model::Data,
+                                                  std::function<void(ActionValue)>)>
+        on_action;
+};
+
 class ServerService {
    public:
     /** @brief 将对象目录接入服务器会话的 GET 分发。
@@ -78,6 +91,17 @@ class ServerService {
      */
     DLT698_API ServerService(std::shared_ptr<session::Session> session,
                              std::shared_ptr<ObjectRegistry> objects);
+    /** @brief 为托管设备接入读取、写入、异步方法和延时读取。
+     * @param[in] session 非空服务器会话，生命周期由调用方管理。
+     * @param[in] device 非空共享设备，处理器持有其所有权。
+     * @param[in] executor 会话使用的同一个串行执行器。
+     * @param[in] handlers 可选的成功写入观察器和异步 ACTION 处理器。
+     * @throws std::invalid_argument 会话、设备或执行器为空。
+     * @note 列表顺序执行，部分失败不回滚。异步处理受会话请求超时限制。
+     */
+    DLT698_API ServerService(std::shared_ptr<session::Session> session,
+                             std::shared_ptr<Device> device, std::shared_ptr<IExecutor> executor,
+                             MutationHandlers handlers);
 
    private:
     std::shared_ptr<session::Session> session_;

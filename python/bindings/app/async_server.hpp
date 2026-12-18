@@ -5,10 +5,65 @@
 #include <atomic>
 #include <dlt698/app/server.hpp>
 #include <functional>
+#include <map>
+#include <mutex>
 #include <optional>
 #include <thread>
+#include <tuple>
 
 namespace dlt698::python {
+/** @brief 有界的托管设备事件队列，原生线程只传递拥有型数据，不接触 Python。 */
+class MutationQueue : public std::enable_shared_from_this<MutationQueue> {
+   public:
+    using Item = std::tuple<std::uint64_t, std::variant<model::Oad, model::Omd>, model::Data>;
+
+    /** @brief 配置订阅，未订阅的写入不复制，未订阅的方法由服务层拒绝。
+     * @param[in] writes 是否订阅远端写入。
+     * @param[in] actions 是否处理远端方法。
+     */
+    MutationQueue(bool writes, bool actions) : writes_(writes), actions_(actions) {}
+
+    /** @brief 为一个服务器创建只弱引用队列的原生回调。
+     * @return 可在会话线程非阻塞调用的处理器。
+     */
+    service::MutationHandlers handlers();
+    /** @brief 在所属事件循环取出全部新通知，执行前还须检查方法是否已取消。
+     * @return 按到达顺序排列的标识、描述符和值，零标识表示写入通知。
+     */
+    std::vector<Item> drain();
+    /** @brief 查询方法是否仍等待完成。
+     * @param[in] token 原生方法标识。
+     * @return 仅未取消且未完成的方法返回真。
+     */
+    bool active(std::uint64_t token) const;
+    /** @brief 提交结果，已取消或重复完成的结果被丢弃。
+     * @param[in] token 原生方法标识。
+     * @param[in] result 拥有型 DAR 及可选数据。
+     */
+    void complete(std::uint64_t token, service::ActionValue result);
+    /** @brief 查询队列过载次数。
+     * @return 丢弃的写通知及被拒绝的方法总数。
+     */
+    std::size_t dropped() const;
+
+   private:
+    using Completion = std::function<void(service::ActionValue)>;
+    /** @brief 限制为 256 项待分发事件、1 MiB 编码值及 256 个在途方法。
+     * @param[in] descriptor 写入或方法描述符。
+     * @param[in] value 已提交的值或方法参数。
+     * @param[in] done 非空表示需要应答的方法。
+     * @return 成功入队的方法标识，写入或超限均返回零。
+     */
+    std::uint64_t push(std::variant<model::Oad, model::Omd> descriptor, model::Data value,
+                       Completion done);
+    bool writes_, actions_;
+    mutable std::mutex mutex_;
+    std::vector<Item> queue_;
+    std::map<std::uint64_t, Completion> pending_;
+    std::uint64_t next_ = 1;
+    std::size_t bytes_ = 0, dropped_ = 0;
+};
+
 struct ServerOperation {
     std::uint64_t token = 0;
     std::optional<Error> error;

@@ -64,7 +64,7 @@ TCP 持续接入独立会话，默认最多 16 个活动连接，全部共享设
 
 默认标准路径使用现有目录校验精确类型、数组布局、长度和资源预算，未设置的属性不生成零值。三相电压整体是 `Array<UInt16>`，不能直接用标量代替；元素更新使用 `device()->set_element(...)`，元素索引从 1 开始。
 
-`set` 是本地更新，发布的属性对远端保持只读；它不表示授予协议 SET 权限。运行中给同一 OI 设置属性 2、3 会自动扩充定义，失败不会改变已发布目录或旧值。使用 `Device::define` 可先声明未收录的厂家 OI 的普通只读属性，随后使用同一个 `set`；本批不支持覆盖标准定义、改类型、方法、记录或远端可写声明。
+`set` 是本地更新，首次发布默认只读，后续更新保留原权限。运行中给同一 OI 设置属性 2、3 会自动扩充定义，失败不会改变已发布目录或旧值。使用 `Device::define` 可先声明未收录的厂家 OI 的普通只读属性，随后使用同一个 `set`。
 
 ```cpp
 auto device = std::make_shared<dlt698::service::Device>();
@@ -76,7 +76,25 @@ dlt698::app::Server serial(device);
 
 `DeviceOptions` 支持布局及总量预算，默认三相、4 费率、最高 21 次谐波；最大 256 个对象、4096 个属性及 16 MiB 已发布值的编码总量。单值仍受 `Limits` 的深度、节点、字节预算约束。自定义声明预占对象和属性名额，替换值按净字节变化计算；预算衡量当前存储，已交付给读取方的旧快照由读取方持有。
 
-需要真实采集 provider、远端写入、ACTION 或记录后端时，继续使用[对象目录](object.md)和[服务分发](service.md)。[托管客户端](client.md)已提供直接连接和读写；高层 provider 接入、外部运行时和自动重拨将在后续阶段交付。
+## 远端写入和异步方法
+
+`Device::define_attribute` 一次完成声明和初值发布。最后一个参数为 `true` 时授权远端写入，标准点位还需要目录允许写入。`define_method` 注册模式零方法，可选参数及返回类型约束。两个接口均返回 `Result<void>`，重复声明失败。
+
+```cpp
+auto device = std::make_shared<dlt698::service::Device>();
+auto point = device->define_attribute({0xffff, 2, 0}, dlt698::model::UInt16{42}, true);
+auto method = device->define_method({0xffff, 1, 0}, dlt698::model::DataType::uint16);
+dlt698::service::MutationHandlers handlers;
+handlers.on_action = [](auto omd, auto parameter, auto complete) {
+    complete({0, parameter});
+    return dlt698::session::Session::BackendCancel{};
+};
+dlt698::app::Server server(device, {}, handlers);
+```
+
+`handlers.on_write` 在 SET 或 SetThenGet 每项成功后接收借用的 OAD 和 Data，保存时须复制。方法处理器可从任意线程完成一次并返回非阻塞取消函数，断连、超时后迟到的结果会被丢弃。两类处理器均由会话工作线程发起，不得阻塞该线程。共享设备时各服务器单独接收请求并分发回调。
+
+需要真实采集 provider 或记录后端时，继续使用[对象目录](object.md)和[服务分发](service.md)。[托管客户端](client.md)已提供直接连接和读写；高层 provider 接入、外部运行时和自动重拨将在后续阶段交付。
 
 ## 关闭、状态和诊断
 

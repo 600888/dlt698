@@ -52,6 +52,7 @@ def inspect(path: Path) -> dict[str, str]:
                     "VERSION",
                     "LICENSE",
                     "README.md",
+                    "CHANGELOG.md",
                     "pyproject.toml",
                     "CMakeLists.txt",
                     ".clang-format",

@@ -57,7 +57,7 @@ def mappings() -> list[dict[str, object]]:
             "Server": (
                 "set device start_tcp start_serial request_stop stop state local_port connections"
             ),
-            "Device": "set set_element get define",
+            "Device": "set set_element get define define_attribute define_method",
         }[name].split()
         for method in methods:
             entries.append(
@@ -67,7 +67,11 @@ def mappings() -> list[dict[str, object]]:
                     "status": "exposed",
                     "phase": "P1" if method in ("get", "set", "connect_tcp", "start_tcp") else "P2",
                     "contract": "same core; Result failures translated, DAR preserved",
-                    "tests": ["python/tests/app/test_application.py"],
+                    "tests": [
+                        "python/tests/app/test_async_server.py"
+                        if method in ("define_attribute", "define_method")
+                        else "python/tests/app/test_application.py"
+                    ],
                 }
             )
     for header in headers():

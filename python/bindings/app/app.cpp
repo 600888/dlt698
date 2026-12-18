@@ -96,6 +96,21 @@ void bind_app(py::module_& module) {
              [](service::Device& device, model::Oad attr, model::Data value) {
                  unwrap(device.set_element(attr, std::move(value)));
              })
+        .def(
+            "define_attribute",
+            [](service::Device& device, model::Oad oad, model::Data value, bool writable) {
+                unwrap(device.define_attribute(oad, std::move(value), writable));
+            },
+            py::arg("oad"), py::arg("value"), py::arg("writable").noconvert() = false)
+        .def(
+            "define_method",
+            [](service::Device& device, model::Omd omd,
+               std::optional<model::DataType> parameter_type,
+               std::optional<model::DataType> return_type) {
+                unwrap(device.define_method(omd, parameter_type, return_type));
+            },
+            py::arg("omd"), py::arg("parameter_type") = py::none(),
+            py::arg("return_type") = py::none())
         .def("get", &service::Device::get)
         .def("define", [](service::Device& device, service::ObjectSchema schema) {
             unwrap(device.define(std::move(schema)));
@@ -233,9 +248,16 @@ void bind_app(py::module_& module) {
              })
         .def_property_readonly("state", &app::Client::state);
 
+    py::class_<MutationQueue, std::shared_ptr<MutationQueue>>(module, "MutationQueue")
+        .def(py::init<bool, bool>(), py::arg("writes"), py::arg("actions"))
+        .def("drain", &MutationQueue::drain)
+        .def("active", &MutationQueue::active)
+        .def("complete", &MutationQueue::complete)
+        .def_property_readonly("dropped", &MutationQueue::dropped);
     py::class_<app::Server, std::shared_ptr<app::Server>>(module, "NativeServer")
         .def(py::init([](std::shared_ptr<service::Device> device, app::ServerOptions options,
-                         std::shared_ptr<EventQueue> events) {
+                         std::shared_ptr<EventQueue> events,
+                         std::shared_ptr<MutationQueue> mutations) {
                  if (options.protocol.security_backend ||
                      options.protocol.security_backend_factory || options.protocol.calendar_clock)
                      throw py::value_error(
@@ -250,11 +272,13 @@ void bind_app(py::module_& module) {
                          if (auto q = weak.lock()) q->push(traffic_event(id, traffic));
                      };
                  }
-                 if (device) return managed<app::Server>(std::move(device), std::move(options));
-                 return managed<app::Server>(std::move(options));
+                 if (!device) device = std::make_shared<service::Device>();
+                 return managed<app::Server>(
+                     std::move(device), std::move(options),
+                     mutations ? mutations->handlers() : service::MutationHandlers{});
              }),
              py::arg("device") = nullptr, py::arg("options") = app::ServerOptions{},
-             py::arg("events") = nullptr)
+             py::arg("events") = nullptr, py::arg("mutations") = nullptr)
         .def("set", [](app::Server& server, model::Oad attr,
                        model::Data value) { unwrap(server.set(attr, std::move(value))); })
         .def_property_readonly("device", &app::Server::device)

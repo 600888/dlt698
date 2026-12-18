@@ -30,7 +30,7 @@ DLT698_API Result<Bytes> encode_apdu(const Apdu& message, const Limits& limits =
  * @return 协商位序号；64 表示标准未分配独立能力位；其他消息为 65。
  */
 DLT698_API unsigned advanced_capability(const Apdu& message);
-/** @brief 校验高级事务的响应分支和完整描述符顺序。
+/** @brief 校验异步 ACTION 及高级事务的响应分支和完整描述符顺序。
  * @param[in] request 原始请求或通知。
  * @param[in] response 候选响应或确认。
  * @return 分支、TSA、OAD/OMD 与列表顺序完全匹配时为 true；PIID/TimeTag 由会话检查。

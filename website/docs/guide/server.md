@@ -167,10 +167,8 @@ device->set(model::Oad{0xF001, 2, 0}, model::Data{model::UInt32{12345}});
 - **类型声明后不能替换** —— 要改类型必须重建 `Device`
 - 不发布未设置的属性 —— `define` 之后不 `set`，读到的是 DAR=4
 
-:::warning 自定义对象不能远端写入
-`define` 声明的属性 `writable` 恒为 false，且 `Device::set` 是**本地配置方法**，与协议 SET 服务无关。
-
-要让远端能写入，必须走[服务层高级 API](./write-action.md#服务端开放写权限)用 `ObjectSchema` 声明 `writable = true` 并挂 provider，`Device::define` 做不到。
+:::tip 允许远端写入
+`define` 仅声明只读属性。需要允许 SET 时，首次发布请改用 `device->define_attribute({0xF001, 2, 0}, model::UInt32{12345}, true)`。之后调用 `set` 会保留写权限。方法通过 `define_method` 声明，详见[远端写入和异步方法](../session/server.md#远端写入和异步方法)。
 :::
 
 ### 串口服务端

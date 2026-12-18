@@ -55,6 +55,10 @@ bool proxy_match(const ProxyRequestPayload& q, const ProxyResponsePayload& r) {
 }  // namespace
 
 bool advanced_matches(const Apdu& request, const Apdu& response) {
+    if (const auto q = std::get_if<ActionRequest>(&request)) {
+        const auto r = std::get_if<ActionResponse>(&response);
+        return r && q->list == r->list && list(q->methods, r->methods);
+    }
     if (const auto q = std::get_if<GetMd5Request>(&request)) {
         const auto r = std::get_if<GetMd5Response>(&response);
         return r && q->attribute == r->attribute;

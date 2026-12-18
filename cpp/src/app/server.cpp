@@ -22,17 +22,21 @@ struct Run : std::enable_shared_from_this<Run> {
     std::shared_ptr<IExecutor> manager = runtime->executor();
     std::shared_ptr<transport::TcpListener> listener;
     std::shared_ptr<Status> status;
-    std::shared_ptr<service::ObjectRegistry> objects;
+    std::shared_ptr<service::Device> device;
     ServerOptions options;
+    service::MutationHandlers handlers;
     session::SessionOptions protocol;
     std::map<std::uint64_t, std::shared_ptr<session::Session>> sessions;
     std::uint64_t next_id = 1;
     std::atomic<bool> stopping{false};
     std::thread worker;
 
-    Run(std::shared_ptr<Status> published, std::shared_ptr<service::ObjectRegistry> registry,
-        ServerOptions config, ConnectionProfile profile)
-        : status(std::move(published)), objects(std::move(registry)), options(std::move(config)) {
+    Run(std::shared_ptr<Status> published, std::shared_ptr<service::Device> data,
+        service::MutationHandlers callbacks, ServerOptions config, ConnectionProfile profile)
+        : status(std::move(published)),
+          device(std::move(data)),
+          options(std::move(config)),
+          handlers(std::move(callbacks)) {
         protocol = options.protocol;
         protocol.role = session::Role::server;
         protocol.require_login = profile == ConnectionProfile::remote_public;
@@ -61,8 +65,9 @@ struct Run : std::enable_shared_from_this<Run> {
     Result<void> attach(std::shared_ptr<transport::IChannel> channel) {
         const auto id = next_id++;
         try {
-            auto session =
-                std::make_shared<session::Session>(channel, runtime->executor(), protocol);
+            // ThenGet 定时器和 ACTION 完成必须回到同一会话的串行执行器。
+            auto executor = runtime->executor();
+            auto session = std::make_shared<session::Session>(channel, executor, protocol);
             sessions.emplace(id, session);
             status->connections = sessions.size();
             const std::weak_ptr<Run> weak = shared_from_this();
@@ -85,7 +90,7 @@ struct Run : std::enable_shared_from_this<Run> {
             session->set_diagnostic_handler([weak, id](const Error& error) {
                 if (const auto self = weak.lock()) self->notify(id, error);
             });
-            service::ServerService service(session, objects);
+            service::ServerService service(session, device, executor, handlers);
             session->start();
             if (protocol.require_login)
                 session->async_link(protocol::apdu::LinkRequestType::login,
@@ -167,13 +172,15 @@ struct Run : std::enable_shared_from_this<Run> {
 struct Server::Impl {
     std::shared_ptr<service::Device> device;
     ServerOptions options;
+    service::MutationHandlers handlers;
     std::shared_ptr<Status> status = std::make_shared<Status>();
     std::mutex operation;
     std::mutex mutex;
     std::shared_ptr<Run> run;
 
-    Impl(std::shared_ptr<service::Device> data, ServerOptions config)
-        : device(std::move(data)), options(std::move(config)) {
+    Impl(std::shared_ptr<service::Device> data, ServerOptions config,
+         service::MutationHandlers callbacks)
+        : device(std::move(data)), options(std::move(config)), handlers(std::move(callbacks)) {
         if (!device || !options.max_connections) throw std::invalid_argument("server options");
     }
 
@@ -194,7 +201,7 @@ struct Server::Impl {
         if (previous && previous->worker.joinable()) previous->worker.join();
         std::shared_ptr<Run> next;
         try {
-            next = std::make_shared<Run>(status, device->objects(), options, profile);
+            next = std::make_shared<Run>(status, device, handlers, options, profile);
             {
                 std::lock_guard<std::mutex> guard(mutex);
                 run = next;
@@ -228,7 +235,11 @@ Server::Server(ServerOptions options)
     : Server(std::make_shared<service::Device>(), std::move(options)) {}
 
 Server::Server(std::shared_ptr<service::Device> device, ServerOptions options)
-    : impl_(std::make_shared<Impl>(std::move(device), std::move(options))) {}
+    : Server(std::move(device), std::move(options), {}) {}
+
+Server::Server(std::shared_ptr<service::Device> device, ServerOptions options,
+               service::MutationHandlers handlers)
+    : impl_(std::make_shared<Impl>(std::move(device), std::move(options), std::move(handlers))) {}
 
 Server::~Server() {
     const auto run = impl_->current();

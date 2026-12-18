@@ -3,7 +3,7 @@
   "headers": {
     "cpp/include/dlt698/app/client.hpp": "3f5dcd811d43bfbaefbeaf2322a3110db168036363ffb4a7bed719099544a270",
     "cpp/include/dlt698/app/connection.hpp": "ec7cb0c6e8a9e6023aedd64eaab64d08cd61cfd56f376e171863b1d1fdc84a87",
-    "cpp/include/dlt698/app/server.hpp": "bf6d52cf43eac919c0bc72e1629cd146ac6403fb8f164cbc90f1499344384f46",
+    "cpp/include/dlt698/app/server.hpp": "c116d8fa2e79652cd125bc0e30bc547c3c92853f3dc94b9dc7efe13b70caff43",
     "cpp/include/dlt698/app.hpp": "1f00f357cd3e79f26ec4fdc9996a0560e619f72e8843c39a43f91eb709758e09",
     "cpp/include/dlt698/codec/data_codec.hpp": "73ae5389910ee7d6915e33eccfd5b6c1b0664a90d48bcba3c6ce12512e15646d",
     "cpp/include/dlt698/codec/record_codec.hpp": "4b38e8595fffaaef5495dc042b30c1bb07216b3bc4e5ceef62314f38a1c6c3f4",
@@ -26,14 +26,14 @@
     "cpp/include/dlt698/protocol/link/frame.hpp": "ab911f17ce2a4218777bb942667f3da853155240e3ca9f73f4693edb33340722",
     "cpp/include/dlt698/security/backend.hpp": "c7b17049b7f9a3a7d62df8c8f9518b9c96cf35d8bca92c366e61c6c88ef16551",
     "cpp/include/dlt698/service/advanced.hpp": "fbdd06b85ede79edf074db703148532cee61940047cc0366727797296079a9e0",
-    "cpp/include/dlt698/service/device.hpp": "fa1381ea200bbe8bb0f0c65fcfe6e7df5c91054d3cec8162d3c76eb411a6d824",
+    "cpp/include/dlt698/service/device.hpp": "63b5fc43bc2b7f4d97a744fbb7d15169bc05197dc07678e6f52babc4cc054797",
     "cpp/include/dlt698/service/memory_records.hpp": "9cca3bb9dddbd3e7207662f0ffecabf92bb0d722292ae8555d1c40535b8ebae4",
     "cpp/include/dlt698/service/object.hpp": "01371a43fd027f16a7566931773f263035f99ffbe3012712f88dfb52e9f5cf9a",
     "cpp/include/dlt698/service/point_probe.hpp": "2232fa670c8b6c4ec3d672fb8c1e4a1f685d3a2c3ba9442d35dac4ef87a606b6",
-    "cpp/include/dlt698/service/service.hpp": "325507767b2398f6384160cc13534291944f09e49ccb0d3216e102aa71a81b2e",
+    "cpp/include/dlt698/service/service.hpp": "5480e254a8f8f38a65cc369f7bfe77f3b48013f18fe49331b7dc16fbdaab729f",
     "cpp/include/dlt698/service/standard_object.hpp": "f91aa3e9fdee86defa1bede0e36ae2b9d5acf1fb76938a2a5adf2b17d187911d",
     "cpp/include/dlt698/service/sync.hpp": "649ebc6f1d1f4a35627140d326d99730f1e1fd5e163535d8d46acafe5c884832",
-    "cpp/include/dlt698/session/session.hpp": "668d3270807b081073ea20c27d33120b9a8952ab09b2b048a2c9a3498b9902c3",
+    "cpp/include/dlt698/session/session.hpp": "0e86cdf215d8d8c15439f2b82eb74d5a34a8ddeb84a6248590687ef213b0c337",
     "cpp/include/dlt698/session/traffic.hpp": "6fb82fa1406f9fdb360d8745f5578bdc0a9264b498a340a93104fe43df2e6d39",
     "cpp/include/dlt698/standard/capabilities.hpp": "7e3e38b9f4b85824a7537e4a19a73c83af62323a03cd6286de72c809059dd40c",
     "cpp/include/dlt698/standard/catalog.hpp": "edbef8c116a90bf9bcbd6854ec0050d37b8cffffe1d8a730dd983e748925e286",
@@ -6852,6 +6852,28 @@
       "header": "cpp/include/dlt698/service/device.hpp"
     },
     {
+      "cpp": "dlt698::service::Device::define_attribute",
+      "python": "dlt698._native.Device.define_attribute",
+      "status": "exposed",
+      "phase": "P2",
+      "contract": "same core; Result failures translated, DAR preserved",
+      "tests": [
+        "python/tests/app/test_async_server.py"
+      ],
+      "header": "cpp/include/dlt698/service/device.hpp"
+    },
+    {
+      "cpp": "dlt698::service::Device::define_method",
+      "python": "dlt698._native.Device.define_method",
+      "status": "exposed",
+      "phase": "P2",
+      "contract": "same core; Result failures translated, DAR preserved",
+      "tests": [
+        "python/tests/app/test_async_server.py"
+      ],
+      "header": "cpp/include/dlt698/service/device.hpp"
+    },
+    {
       "cpp": "dlt698::service::Device::get",
       "python": "dlt698._native.Device.get",
       "status": "exposed",
@@ -12334,6 +12356,14 @@
       "cpp": "dlt698::app::Server::Server",
       "kind": "CONSTRUCTOR",
       "signature": "Server ( const Server & ) = delete",
+      "header": "cpp/include/dlt698/app/server.hpp",
+      "status": "internal",
+      "reason": "Lifetime/operators are adapted by owning Python objects."
+    },
+    {
+      "cpp": "dlt698::app::Server::Server",
+      "kind": "CONSTRUCTOR",
+      "signature": "Server ( std :: shared_ptr < service :: Device > device , ServerOptions options , service :: MutationHandlers handlers )",
       "header": "cpp/include/dlt698/app/server.hpp",
       "status": "internal",
       "reason": "Lifetime/operators are adapted by owning Python objects."
@@ -20421,6 +20451,32 @@
       ]
     },
     {
+      "cpp": "dlt698::service::Device::define_attribute",
+      "kind": "CXX_METHOD",
+      "signature": "Result < void > define_attribute ( model :: Oad attribute , model :: Data value , bool writable = false )",
+      "header": "cpp/include/dlt698/service/device.hpp",
+      "python": "dlt698._native.Device.define_attribute",
+      "status": "exposed",
+      "phase": "P2",
+      "contract": "same core; Result failures translated, DAR preserved",
+      "tests": [
+        "python/tests/app/test_async_server.py"
+      ]
+    },
+    {
+      "cpp": "dlt698::service::Device::define_method",
+      "kind": "CXX_METHOD",
+      "signature": "Result < void > define_method ( model :: Omd method , std :: optional < model :: DataType > parameter_type = { } , std :: optional < model :: DataType > return_type = { } )",
+      "header": "cpp/include/dlt698/service/device.hpp",
+      "python": "dlt698._native.Device.define_method",
+      "status": "exposed",
+      "phase": "P2",
+      "contract": "same core; Result failures translated, DAR preserved",
+      "tests": [
+        "python/tests/app/test_async_server.py"
+      ]
+    },
+    {
       "cpp": "dlt698::service::Device::get",
       "kind": "CXX_METHOD",
       "signature": "ObjectValue get ( model :: Oad attribute ) const",
@@ -20990,6 +21046,30 @@
       ]
     },
     {
+      "cpp": "dlt698::service::MutationHandlers",
+      "kind": "STRUCT_DECL",
+      "signature": "struct MutationHandlers",
+      "header": "cpp/include/dlt698/service/service.hpp",
+      "status": "deferred",
+      "reason": "Low-level surface not exported; use the mapped application/Engine API."
+    },
+    {
+      "cpp": "dlt698::service::MutationHandlers::on_action",
+      "kind": "FIELD_DECL",
+      "signature": "std :: function < session :: Session :: BackendCancel ( model :: Omd , model :: Data , std :: function < void ( ActionValue ) > ) > on_action",
+      "header": "cpp/include/dlt698/service/service.hpp",
+      "status": "deferred",
+      "reason": "Low-level surface not exported; use the mapped application/Engine API."
+    },
+    {
+      "cpp": "dlt698::service::MutationHandlers::on_write",
+      "kind": "FIELD_DECL",
+      "signature": "std :: function < void ( const model :: Oad & , const model :: Data & ) > on_write",
+      "header": "cpp/include/dlt698/service/service.hpp",
+      "status": "deferred",
+      "reason": "Low-level surface not exported; use the mapped application/Engine API."
+    },
+    {
       "cpp": "dlt698::service::ObjectRegistry",
       "kind": "CLASS_DECL",
       "signature": "class ObjectRegistry",
@@ -21460,6 +21540,14 @@
       "header": "cpp/include/dlt698/service/service.hpp",
       "status": "deferred",
       "reason": "Low-level surface not exported; use the mapped application/Engine API."
+    },
+    {
+      "cpp": "dlt698::service::ServerService::ServerService",
+      "kind": "CONSTRUCTOR",
+      "signature": "ServerService ( std :: shared_ptr < session :: Session > session , std :: shared_ptr < Device > device , std :: shared_ptr < IExecutor > executor , MutationHandlers handlers )",
+      "header": "cpp/include/dlt698/service/service.hpp",
+      "status": "internal",
+      "reason": "Lifetime/operators are adapted by owning Python objects."
     },
     {
       "cpp": "dlt698::service::ServerService::ServerService",

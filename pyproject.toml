@@ -31,7 +31,7 @@ cmake.build-type = "Release"
 build-dir = "build/python/{wheel_tag}"
 wheel.packages = ["python/src/dlt698"]
 install.components = ["python"]
-sdist.include = ["VERSION", "LICENSE", "README.md", "CMakeLists.txt", ".clang-format", "pyproject.toml", "python/**", "cpp/**", "cmake/**", "tests/vectors/**", "third/asio/include/**", "third/asio/LICENSE_1_0.txt", "third/pybind11/include/**", "third/pybind11/tools/**", "third/pybind11/CMakeLists.txt", "third/pybind11/LICENSE", "third/Catch2/**"]
+sdist.include = ["VERSION", "CHANGELOG.md", "LICENSE", "README.md", "CMakeLists.txt", ".clang-format", "pyproject.toml", "python/**", "cpp/**", "cmake/**", "tests/vectors/**", "third/asio/include/**", "third/asio/LICENSE_1_0.txt", "third/pybind11/include/**", "third/pybind11/tools/**", "third/pybind11/CMakeLists.txt", "third/pybind11/LICENSE", "third/Catch2/**"]
 sdist.exclude = ["build/**", "website/**", "plan/**", ".git/**", ".workbuddy/**", "scripts/**", "**/__pycache__/**", "**/*.pyc", "third/spdlog/**", "third/pybind11/tests/**", "third/pybind11/docs/**"]
 
 [tool.scikit-build.metadata.version]

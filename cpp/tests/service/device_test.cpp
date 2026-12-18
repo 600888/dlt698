@@ -120,3 +120,29 @@ TEST_CASE("Device 配置必须有效", "[service][device]") {
     options.layout.tariff_count = 255;
     CHECK_THROWS_AS(Device(options), std::invalid_argument);
 }
+
+TEST_CASE("Device 显式授权不替换已发布类型和权限，方法与属性共享对象预算", "[service][device]") {
+    DeviceOptions limits;
+    limits.max_objects = 1;
+    limits.max_attributes = 2;
+    limits.max_value_bytes = 6;
+    Device device(limits);
+    CHECK_FALSE(device.define_method({0xffff, 0, 0}));
+    CHECK_FALSE(device.define_method({0xffff, 1, 1}));
+    REQUIRE(device.define_method({0xffff, 1, 0}, DataType::uint16));
+    CHECK_FALSE(device.define_method({0xffff, 1, 0}));
+    CHECK_FALSE(device.define_method({0xfffe, 1, 0}));
+    CHECK_FALSE(device.define_attribute({0xffff, 2, 1}, UInt16{42}, true));
+    CHECK_FALSE(device.define_attribute({0xffff, 2, 0}, OctetString{Bytes(16, 0)}, true));
+    REQUIRE(device.define_attribute({0xffff, 2, 0}, UInt16{42}, true));
+    REQUIRE(device.define_attribute({0xffff, 3, 0}, UInt16{7}));
+    CHECK_FALSE(device.define_attribute({0xffff, 3, 0}, UInt16{9}, true));
+    CHECK_FALSE(device.define_attribute({0xffff, 4, 0}, Null{}));
+    CHECK_FALSE(device.set({0xffff, 2, 0}, UInt32{42}));
+    CHECK(std::get<Data>(device.get({0xffff, 3, 0})).as<UInt16>().value == 7);
+
+    Device standard_device;
+    CHECK_FALSE(standard_device.define_attribute({0x200f, 2, 0}, UInt16{5000}, true));
+    REQUIRE(
+        standard_device.define_attribute({0x4001, 2, 0}, OctetString{{1, 2, 3, 4, 5, 6}}, true));
+}

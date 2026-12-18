@@ -35,6 +35,7 @@ def build_sdist(sdist_directory: str, config_settings: dict[str, object] | None 
                 "VERSION",
                 "LICENSE",
                 "README.md",
+                "CHANGELOG.md",
                 "pyproject.toml",
                 "PKG-INFO",
                 "CMakeLists.txt",

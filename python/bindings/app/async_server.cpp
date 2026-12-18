@@ -1,6 +1,81 @@
 #include "async_server.hpp"
 
+#include <dlt698/codec/data_codec.hpp>
+
 namespace dlt698::python {
+service::MutationHandlers MutationQueue::handlers() {
+    service::MutationHandlers callbacks;
+    const auto weak = weak_from_this();
+    if (writes_)
+        callbacks.on_write = [weak](const model::Oad& attribute, const model::Data& value) {
+            if (auto queue = weak.lock()) queue->push(attribute, value, {});
+        };
+    if (actions_)
+        callbacks.on_action = [weak](model::Omd method, model::Data value,
+                                     Completion done) -> session::Session::BackendCancel {
+            if (auto queue = weak.lock()) {
+                const auto token = queue->push(method, std::move(value), done);
+                if (token)
+                    return [weak, token] {
+                        if (auto live = weak.lock()) {
+                            std::lock_guard<std::mutex> lock(live->mutex_);
+                            live->pending_.erase(token);
+                        }
+                    };
+            }
+            // 无可用容量时明确拒绝执行，不能让调用方一直等到会话超时。
+            done({255, {}});
+            return {};
+        };
+    return callbacks;
+}
+
+std::uint64_t MutationQueue::push(std::variant<model::Oad, model::Omd> descriptor,
+                                  model::Data value, Completion done) {
+    const auto encoded = codec::encode_data(value);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!encoded || queue_.size() >= 256 || encoded.value().size() > 1024 * 1024 - bytes_ ||
+        (done && pending_.size() >= 256)) {
+        ++dropped_;
+        return 0;
+    }
+    const auto token = done ? next_++ : 0;
+    queue_.emplace_back(token, descriptor, std::move(value));
+    if (done) pending_.emplace(token, std::move(done));
+    bytes_ += encoded.value().size();
+    return token;
+}
+
+std::vector<MutationQueue::Item> MutationQueue::drain() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    bytes_ = 0;
+    std::vector<Item> result;
+    result.swap(queue_);
+    return result;
+}
+
+bool MutationQueue::active(std::uint64_t token) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return pending_.count(token) != 0;
+}
+
+void MutationQueue::complete(std::uint64_t token, service::ActionValue result) {
+    Completion done;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto item = pending_.extract(token);
+        if (item.empty()) return;
+        done = std::move(item.mapped());
+    }
+    // 提交动作会向会话执行器投递任务，不能在队列锁内执行。
+    done(std::move(result));
+}
+
+std::size_t MutationQueue::dropped() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return dropped_;
+}
+
 ServerRunner::ServerRunner(std::shared_ptr<app::Server> server) : server_(std::move(server)) {
     if (!server_) throw std::invalid_argument("ServerRunner requires a server");
 }

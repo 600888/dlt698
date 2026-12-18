@@ -324,3 +324,241 @@ async def test_cancelling_start_while_requested_stop_is_pending_waits_for_native
     finally:
         allow_start = allow_stop = True
         await server.aclose()
+
+
+@pytest.mark.asyncio
+async def test_remote_writes_only_after_commit_and_scoped_to_receiving_server():
+    point = d.Oad(oi=0xFFFF, attribute=2)
+    readonly = d.Oad(oi=0xFFFF, attribute=3)
+    element = d.Oad(oi=0xFFFF, attribute=4, index=1)
+    device = d.Device()
+    device.define_attribute(oad=point, value=d.Data.uint16(42), writable=True)
+    device.define_attribute(readonly, d.Data.uint16(11))
+    device.define_attribute(
+        d.Oad(oi=0xFFFF, attribute=4), d.Data.array([d.Data.uint16(7)]), writable=True
+    )
+    with pytest.raises(d.Dlt698Error):
+        device.define_attribute(readonly, d.Data.uint16(0), writable=True)
+    owner = threading.get_ident()
+    writes = []
+    other = []
+
+    async def on_write(oad, value):
+        await asyncio.sleep(0)
+        writes.append((oad, value.as_uint16(), threading.get_ident()))
+
+    async with (
+        d.AsyncServer(device, on_write=on_write) as server,
+        d.AsyncServer(device, on_write=lambda *args: other.append(args)) as second,
+        d.AsyncClient() as client,
+    ):
+        await server.start_tcp("127.0.0.1", 0)
+        await second.start_tcp("127.0.0.1", 0)
+        await client.connect_tcp("127.0.0.1", server.local_port)
+        server.set(point, d.Data.uint16(43))
+        assert await client.set(point, d.Data.uint16(44)) == 0
+        assert (await client.get(point)).require_data().as_uint16() == 44
+        result = await client.set_list(
+            [
+                n.SetAttribute(attribute=readonly, value=d.Data.uint16(99)),
+                n.SetAttribute(attribute=point, value=d.Data.uint32(55)),
+                n.SetAttribute(attribute=element, value=d.Data.uint16(8)),
+                n.SetAttribute(
+                    attribute=d.Oad(oi=0xFFFF, attribute=4, index=2), value=d.Data.uint16(9)
+                ),
+                n.SetAttribute(attribute=d.Oad(oi=0xFFFF, attribute=0x22), value=d.Data.uint16(9)),
+            ]
+        )
+        assert [item.dar for item in result.attributes] == [3, 7, 0, 8, 3]
+        assert device.get(element).as_uint16() == 8
+        request = n.SetThenGetRequest(
+            items=[
+                n.SetThenGet(
+                    set=n.SetAttribute(attribute=point, value=d.Data.uint16(45)), read=point
+                ),
+                n.SetThenGet(
+                    set=n.SetAttribute(attribute=readonly, value=d.Data.uint16(0)), read=readonly
+                ),
+            ]
+        )
+        response = (await client.exchange(request)).message
+        assert [(i.set.dar, i.read.result.as_uint16()) for i in response.items] == [
+            (0, 45),
+            (3, 11),
+        ]
+        await eventually(lambda: len(writes) >= 3)
+        assert writes == [(point, 44, owner), (element, 8, owner), (point, 45, owner)]
+        assert not other
+        assert second.device.get(point).as_uint16() == 45
+        assert not server.dropped_events
+
+
+@pytest.mark.asyncio
+async def test_action_is_awaited_without_blocking_another_connection():
+    point = d.Oad(oi=0xFFFF, attribute=2)
+    method = d.Omd(oi=0xFFFF, method=1)
+    device = d.Device()
+    device.define_method(
+        omd=method, parameter_type=d.DataType.uint16, return_type=d.DataType.uint16
+    )
+    device.define_attribute(point, d.Data.uint16(42))
+    calls = []
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    owner = threading.get_ident()
+
+    async def on_action(omd, parameter):
+        calls.append((omd, threading.get_ident()))
+        entered.set()
+        await release.wait()
+        device.set(point, parameter)
+        return d.Data.uint16(parameter.as_uint16() + 1)
+
+    async with (
+        d.AsyncServer(device, on_action=on_action) as server,
+        d.AsyncClient() as first,
+        d.AsyncClient() as second,
+    ):
+        await server.start_tcp("127.0.0.1", 0)
+        for client in (first, second):
+            await client.connect_tcp("127.0.0.1", server.local_port)
+        pending = asyncio.create_task(first.action(method, d.Data.uint16(5)))
+        await asyncio.wait_for(entered.wait(), 2)
+        assert (await second.get(point)).require_data().as_uint16() == 42
+        assert not pending.done()
+        release.set()
+        result = await pending
+        assert result.dar == 0 and result.data.as_uint16() == 6
+        valid = n.ActionMethod(method=method, parameter=d.Data.uint16(8))
+        response = await first.action_list(
+            [
+                n.ActionMethod(method=d.Omd(oi=0xFFFF, method=2), parameter=d.Data.null()),
+                n.ActionMethod(method=method, parameter=d.Data.null()),
+                n.ActionMethod(
+                    method=d.Omd(oi=0xFFFF, method=1, mode=1), parameter=d.Data.uint16(1)
+                ),
+                valid,
+            ]
+        )
+        assert [item.dar for item in response.methods] == [4, 7, 3, 0]
+        request = n.ActionThenGetRequest(
+            items=[
+                n.ActionThenGet(
+                    action=n.ActionMethod(method=method, parameter=d.Data.uint16(22)), read=point
+                )
+            ]
+        )
+        item = (await first.exchange(request)).message.items[0]
+        assert item.action.data.as_uint16() == 23
+        assert item.read.result.as_uint16() == 22
+        assert calls == [(method, owner)] * 3
+
+
+@pytest.mark.asyncio
+async def test_action_refusal_return_types_and_callback_errors():
+    method = d.Omd(oi=0xFFFF, method=1)
+    device = d.Device()
+    device.define_method(method, return_type=d.DataType.uint16)
+    async with d.AsyncServer(device) as server, d.AsyncClient() as client:
+        await server.start_tcp("127.0.0.1", 0)
+        await client.connect_tcp("127.0.0.1", server.local_port)
+        assert (await client.action(method, d.Data.null())).dar == 3
+
+    def on_action(omd, parameter):
+        if parameter.as_uint16() == 0:
+            raise ValueError("method failed")
+        return [None, d.Data.uint32(10), 3, n.ActionValue(data=d.Data.uint16(99)), None][
+            parameter.as_uint16()
+        ]
+
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+    failures = []
+    loop.set_exception_handler(lambda loop, context: failures.append(context["exception"]))
+    try:
+        async with d.AsyncServer(device, on_action=on_action) as server, d.AsyncClient() as client:
+            await server.start_tcp("127.0.0.1", 0)
+            await client.connect_tcp("127.0.0.1", server.local_port)
+            results = [await client.action(method, d.Data.uint16(i)) for i in range(5)]
+            assert [r.dar for r in results] == [255, 7, 3, 0, 0]
+            assert results[3].data.as_uint16() == 99 and results[4].data is None
+            assert len(failures) == 1 and isinstance(failures[0], ValueError)
+    finally:
+        loop.set_exception_handler(previous)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["stop", "close", "request_stop", "disconnect", "timeout"])
+async def test_pending_method_is_cancelled_and_never_replayed(end):
+    method = d.Omd(oi=0xFFFF, method=1)
+    device = d.Device()
+    device.define_method(method)
+    entered = asyncio.Event()
+    cancelled = asyncio.Event()
+    calls = []
+
+    async def on_action(omd, value):
+        calls.append(omd)
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    options = d.ServerOptions(
+        protocol=d.SessionOptions(request_timeout=0.3 if end == "timeout" else 5)
+    )
+    async with (
+        d.AsyncServer(device, options, on_action=on_action) as server,
+        d.AsyncClient() as client,
+    ):
+        await server.start_tcp("127.0.0.1", 0)
+        await client.connect_tcp("127.0.0.1", server.local_port)
+        item = n.ActionMethod(method=method, parameter=d.Data.null())
+        pending = asyncio.create_task(client.action_list([item, item]))
+        await asyncio.wait_for(entered.wait(), 2)
+        if end == "stop":
+            await server.stop()
+            await server.start_tcp("127.0.0.1", 0)
+        elif end == "request_stop":
+            server.request_stop()
+        elif end == "close":
+            await server.aclose()
+        elif end == "disconnect":
+            await client.aclose()
+        await asyncio.wait_for(cancelled.wait(), 2)
+        with pytest.raises((d.Dlt698Error, asyncio.CancelledError)):
+            await pending
+        assert calls == [method]
+
+
+@pytest.mark.asyncio
+async def test_delayed_set_then_get_reads_latest_value_without_blocking_other_clients():
+    point = d.Oad(oi=0xFFFF, attribute=2)
+    device = d.Device()
+    device.define_attribute(point, d.Data.uint16(1), writable=True)
+    written = asyncio.Event()
+    async with (
+        d.AsyncServer(device, on_write=lambda oad, value: written.set()) as server,
+        d.AsyncClient() as first,
+        d.AsyncClient() as second,
+    ):
+        await server.start_tcp("127.0.0.1", 0)
+        for client in (first, second):
+            await client.connect_tcp("127.0.0.1", server.local_port)
+        request = n.SetThenGetRequest(
+            items=[
+                n.SetThenGet(
+                    set=n.SetAttribute(attribute=point, value=d.Data.uint16(2)),
+                    read=point,
+                    delay_seconds=1,
+                )
+            ]
+        )
+        pending = asyncio.create_task(first.exchange(request))
+        await asyncio.wait_for(written.wait(), 2)
+        assert (await second.get(point)).require_data().as_uint16() == 2
+        assert not pending.done()
+        device.set(point, d.Data.uint16(3))
+        result = (await pending).message.items[0]
+        assert result.set.dar == 0 and result.read.result.as_uint16() == 3
